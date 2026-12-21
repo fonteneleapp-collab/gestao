@@ -415,13 +415,15 @@ const quem = () => aparelho.ler('nome') || 'Alguém';
 /* =====================================================================
    2. CONTAS
    Lucro   = venda − fornecedor − taxa da maquininha − outros custos
+             (taxa da maquininha = valor passado no cartão − o que caiu na conta)
    Parceiro = lucro × % combinado (se a venda usou dois cartões, cada um
               recebe na proporção do valor passado no seu cartão)
    Loja    = lucro − parceiros
    ===================================================================== */
 const dividir = (total, n) => { const b = Math.floor(total / n), r = total - b * n; return Array.from({ length: n }, (_, i) => b + (i < r ? 1 : 0)); };
 
-const taxaDoUso = u => !u.valor || !u.taxa ? 0 : u.taxaTipo === 'valor' ? u.taxa : Math.round(u.valor * u.taxa / 100);
+const taxaDoUso = u => !u.valor ? 0 : u.liquido != null ? u.valor - u.liquido // vendas novas: pelo que caiu na conta
+  : !u.taxa ? 0 : u.taxaTipo === 'valor' ? u.taxa : Math.round(u.valor * u.taxa / 100); // vendas registradas antes da mudança
 
 function calcularLucro({ valor, custo, outros, usos }) {
   const taxas = usos.map(taxaDoUso), taxa = soma(taxas);
@@ -696,11 +698,11 @@ async function entregarArquivo(nome, tipo, conteudo) {
 }
 function planilhaVendas() {
   const c = s => { s = String(s ?? ''); if (/^[=+\-@]/.test(s) && !/^-?[\d.,]+$/.test(s)) s = "'" + s; return /[;"\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; }, n = x => (x / 100).toFixed(2).replace('.', ',');
-  const cab = ['Data', 'Modelo', 'Cliente', 'WhatsApp', 'Valor da venda', 'Forma de pagamento', 'Entrada', 'Parcelas', 'Recebido', 'A receber', 'Fornecedor', 'Pago ao fornecedor', 'Cartão', 'Parceiro', 'Passado no cartão', 'Parcelas no cartão', 'Primeira fatura', 'Taxa da maquininha', 'Outros custos', 'Lucro', 'Lucro do parceiro', 'Parceiro pago', 'Lucro da loja', 'Observações'];
+  const cab = ['Data', 'Modelo', 'Cliente', 'WhatsApp', 'Valor da venda', 'Forma de pagamento', 'Entrada', 'Parcelas', 'Recebido', 'A receber', 'Fornecedor', 'Pago ao fornecedor', 'Cartão', 'Parceiro', 'Passado no cartão', 'Caiu na conta', 'Parcelas no cartão', 'Primeira fatura', 'Taxa da maquininha', 'Outros custos', 'Lucro', 'Lucro do parceiro', 'Parceiro pago', 'Lucro da loja', 'Observações'];
   const lin = D.vendas.map(v => {
     const us = v.usos, nomes = f => us.map(f).join(' + ');
     return [dataBarra(v.data), v.modelo, v.cliente, foneTexto(v.fone), n(v.valor || 0), v.forma, n(v.lista.find(p => p.k === 0)?.valor || 0), v.n, n(v.recebido), n(v.aReceber), achar('fornecedores', v.fornecedorId)?.nome || '', v.custo == null ? '' : n(v.custo),
-      nomes(u => { const x = achar('cartoes', u.cartaoId); return x ? nomeCartao(x) : 'Cartão removido'; }), nomes(u => achar('parceiros', u.parceiroId)?.nome || ''), nomes(u => n(u.valor || 0)), nomes(u => u.n), nomes(u => u.fatura1), n(v.conta.taxa), n(v.outros || 0),
+      nomes(u => { const x = achar('cartoes', u.cartaoId); return x ? nomeCartao(x) : 'Cartão removido'; }), nomes(u => achar('parceiros', u.parceiroId)?.nome || ''), nomes(u => n(u.valor || 0)), nomes(u => n((u.valor || 0) - taxaDoUso(u))), nomes(u => u.n), nomes(u => u.fatura1), n(v.conta.taxa), n(v.outros || 0),
       v.conta.completo ? n(v.conta.lucro) : '', v.conta.completo ? n(v.conta.parceiros) : '', us.length ? (us.every(u => u.pagoEm) ? 'Sim' : 'Não') : '', v.conta.completo ? n(v.conta.loja) : '', v.obs || ''].map(c).join(';');
   });
   return '\ufeff' + [cab.join(';'), ...lin].join('\r\n');
@@ -1088,9 +1090,8 @@ function FolhaAgenda({ id }) {
 /* ---------- FORMULÁRIO DA VENDA ---------- */
 const NA_FORMA = { Pix: 'no Pix', Dinheiro: 'em dinheiro', 'Cartão': 'no cartão', Boleto: 'no boleto', 'Transferência': 'por transferência' }, FORMAS = Object.keys(NA_FORMA);
 const LEMBRETES = [[0, 'No dia do vencimento'], [1, '1 dia antes'], [2, '2 dias antes'], [3, '3 dias antes'], [5, '5 dias antes'], [7, '1 semana antes'], [-1, 'Sem lembrete']];
-const usoNovo = n => ({ cartaoId: null, parceiroId: null, valor: null, n, taxaTipo: 'pct', taxa: null, fatura1: null, pct: null });
+const usoNovo = n => ({ cartaoId: null, parceiroId: null, valor: null, n, liquido: null, fatura1: null, pct: null });
 const vencPadrao = f => f.n === 1 && !f.entrada ? f.data : noDia(maisMeses(mesDe(f.data), 1), diaDe(f.data));
-const ultimaTaxa = n => D.vendas.filter(v => v.usos.some(u => u.n === n && u.taxaTipo === 'pct' && u.taxa)).sort((a, b) => (a.criadoEm || '') < (b.criadoEm || '') ? 1 : -1)[0]?.usos.find(u => u.n === n && u.taxa)?.taxa ?? null;
 function vendaNova() {
   const u = D.vendas.slice().sort((a, b) => (a.criadoEm || '') < (b.criadoEm || '') ? 1 : -1)[0], n = u?.n || 10; // começa com o que foi usado na última venda
   const f = { modelo: '', cliente: '', fone: '', data: hoje(), valor: null, forma: u?.forma || 'Pix', entrada: null, n, lembrete: u?.lembrete ?? 1, fornecedorId: null, custo: null, usos: [usoNovo(n)], outros: null, obs: '', pendente: false, parcelas: [], fixas: {}, jaRecebi: true };
@@ -1099,7 +1100,7 @@ function vendaNova() {
 function vendaParaForm(v) {
   const p1 = v.lista.find(p => p.k === 1);
   return { modelo: v.modelo, cliente: v.cliente, fone: v.fone || '', data: v.data, valor: v.valor, forma: v.forma || '', entrada: v.lista.find(p => p.k === 0)?.valor || null, n: v.n || 1, venc1: p1 ? p1.venc : vencPadrao({ ...v, n: 2 }), vencManual: true,
-    lembrete: v.lembrete ?? 1, fornecedorId: v.fornecedorId || null, custo: v.custo ?? null, usos: v.usos.length ? v.usos.map(u => ({ ...u, nManual: true, taxaManual: true, fatManual: true })) : [usoNovo(v.n || 1)], outros: v.outros || null, obs: v.obs || '', pendente: !!v.pendente,
+    lembrete: v.lembrete ?? 1, fornecedorId: v.fornecedorId || null, custo: v.custo ?? null, usos: v.usos.length ? v.usos.map(u => ({ ...u, liquido: u.valor ? u.valor - taxaDoUso(u) : u.liquido ?? null, nManual: true, fatManual: true })) : [usoNovo(v.n || 1)], outros: v.outros || null, obs: v.obs || '', pendente: !!v.pendente,
     parcelas: v.lista.map(({ k, valor, venc }) => ({ k, valor, venc })), fixas: Object.fromEntries(v.lista.filter(p => p.recebido > 0).map(p => [p.k, true])) };
 }
 /* recalcula o que depende do campo que mudou */
@@ -1111,7 +1112,6 @@ function acertarVenda(f, antes) {
   f.usos = f.usos.map(u => {
     const c = achar('cartoes', u.cartaoId), x = { ...u };
     if (!x.nManual) x.n = f.n;
-    if (!x.taxaManual && x.taxaTipo === 'pct') x.taxa = ultimaTaxa(x.n);
     if (c && !x.fatManual) x.fatura1 = primeiraFatura(f.data, c.venc, c.fech);
     return x;
   });
@@ -1144,7 +1144,8 @@ function FormVenda({ id, t }) {
     f.usos.forEach((u, i) => {
       if (u.valor && !u.cartaoId) er(`u${i}-cartao`, 'Escolha em qual cartão esse valor foi passado.');
       if (u.cartaoId && !u.valor) er(`u${i}-valor`, 'Informe quanto foi passado no cartão.');
-      if (u.cartaoId && u.valor && taxaDoUso(u) >= u.valor) er(`u${i}-taxa`, 'A taxa está maior que o valor passado.');
+      if (u.cartaoId && u.valor && u.liquido == null) er(`u${i}-liq`, 'Informe quanto caiu na conta.');
+      if (u.cartaoId && u.valor && u.liquido > u.valor) er(`u${i}-liq`, 'Caiu mais do que foi passado no cartão. Confira os dois valores.');
     });
     if (ordem.length) { setErros(e); if (e['v-ajustar']) setAjustar(true); irAoErro(ordem); return; }
 
@@ -1155,7 +1156,7 @@ function FormVenda({ id, t }) {
     const doc = {
       modelo: f.modelo.trim(), cliente: f.cliente.trim(), fone: foneLimpo(f.fone), data: f.data, valor: f.valor, forma: f.forma, lembrete: f.lembrete, fornecedorId: f.fornecedorId, custo: f.custo, outros: f.outros || 0, obs: f.obs.trim(), pendente: f.pendente,
       parcelas: Object.fromEntries(f.parcelas.map(p => { const a = atual?.parcelas?.[p.k] || {}, ja = naHora && f.jaRecebi && naHora.k === p.k; return [p.k, { recebido: ja ? p.valor : 0, recebidoEm: ja ? f.data : null, ...a, valor: p.valor, venc: p.venc }]; })),
-      cartoes: Object.fromEntries(usos.map((u, i) => { const a = atual?.cartoes?.[u.i]; return [i, { cartaoId: u.cartaoId, parceiroId: u.parceiroId, valor: u.valor, n: u.n, taxaTipo: u.taxaTipo, taxa: u.taxa, fatura1: u.fatura1, pct: u.pct || 0, pagoEm: a && a.parceiroId === u.parceiroId ? a.pagoEm || null : null }]; })),
+      cartoes: Object.fromEntries(usos.map((u, i) => { const a = atual?.cartoes?.[u.i]; return [i, { cartaoId: u.cartaoId, parceiroId: u.parceiroId, valor: u.valor, n: u.n, liquido: u.liquido, fatura1: u.fatura1, pct: u.pct || 0, pagoEm: a && a.parceiroId === u.parceiroId ? a.pagoEm || null : null }]; })),
       ...carimbo()
     };
     sujo.current = false;
@@ -1217,9 +1218,9 @@ function FormVenda({ id, t }) {
 }
 
 function BlocoUso({ u, i, f, erros, mudar, tirar }) {
-  const c = achar('cartoes', u.cartaoId), p = c && achar('parceiros', c.parceiroId), cai = x => (x.valor || 0) - taxaDoUso(x);
+  const c = achar('cartoes', u.cartaoId), p = c && achar('parceiros', c.parceiroId), cai = x => x.liquido || 0;
   // o que os outros cartões da venda não cobrem do fornecedor
-  const resta = (f.custo || 0) - soma(f.usos.filter((_, j) => j !== i).map(cai)), cobre = resta > 0 && u.taxaTipo === 'pct' ? valorQueCobre(resta, u.taxa) : null;
+  const resta = (f.custo || 0) - soma(f.usos.filter((_, j) => j !== i).map(cai)), taxa = u.valor && u.liquido != null ? u.valor - u.liquido : null;
   const meses = []; if (c) { const ini = mesDe(f.data); for (let k = 0; k < 5; k++) meses.push(maisMeses(ini, k)); if (u.fatura1 && !meses.includes(u.fatura1)) meses.push(u.fatura1); meses.sort(); }
   async function escolher() {
     const prox = maisMeses(mesDe(hoje()), 1);
@@ -1234,11 +1235,9 @@ function BlocoUso({ u, i, f, erros, mudar, tirar }) {
     ${c && html`
       <div class="dois"><${Campo} id=${`u${i}-valor`} rotulo="Valor passado" erro=${erros[`u${i}-valor`]}><${Dinheiro} id=${`u${i}-valor`} valor=${u.valor} mudar=${x => mudar({ valor: x })} /><//>
       <${Campo} id=${`u${i}-n`} rotulo="Parcelas no cartão"><select id=${`u${i}-n`} value=${u.n} onChange=${e => mudar({ n: +e.target.value, nManual: true })}>${Array.from({ length: 24 }, (_, k) => k + 1).map(n => html`<option key=${n} value=${n}>${n}x${u.valor ? ' de ' + num(Math.floor(u.valor / n)) : ''}</option>`)}</select><//></div>
-      <div class="dois taxas"><${Campo} id=${`u${i}-taxa`} rotulo="Taxa da maquininha" erro=${erros[`u${i}-taxa`]} dica=${u.taxa != null && !u.taxaManual ? `A mesma da última venda em ${u.n}x.` : ''}><div class="troca">${u.taxaTipo === 'pct' ? html`<${Decimal} key="p" id=${`u${i}-taxa`} valor=${u.taxa} mudar=${x => mudar({ taxa: x, taxaManual: true })} placeholder="0" />` : html`<div class="seco" key="v"><${Dinheiro} id=${`u${i}-taxa`} valor=${u.taxa} mudar=${x => mudar({ taxa: x, taxaManual: true })} /></div>`}
-        <div class="lados">${[['pct', '%'], ['valor', 'R$']].map(([k, x]) => html`<button type="button" key=${k} aria-pressed=${u.taxaTipo === k} aria-label=${k === 'pct' ? 'Taxa em porcentagem' : 'Taxa em reais'} onClick=${() => u.taxaTipo !== k && mudar({ taxaTipo: k, taxa: null, taxaManual: true })}>${x}</button>`)}</div></div><//>
+      <div class="dois taxas"><${Campo} id=${`u${i}-liq`} rotulo="Caiu na conta" erro=${erros[`u${i}-liq`]}><${Dinheiro} id=${`u${i}-liq`} valor=${u.liquido} mudar=${x => mudar({ liquido: x })} /><//>
       <${Campo} id=${`u${i}-pct`} rotulo=${`Parte de ${primeiroNome(p?.nome) || 'quem emprestou'}`}><div class="sufixo"><${Decimal} id=${`u${i}-pct`} valor=${u.pct} mudar=${x => mudar({ pct: x })} /><span>% do lucro</span></div><//></div>
-      ${cobre && cobre !== u.valor && html`<button type="button" class="usar toque" onClick=${() => mudar({ valor: cobre })}>Para cair ${rs(resta)} na conta, passe <b>${rs(cobre)}</b>. Toque para usar.</button>`}
-      ${u.valor > 0 && html`<p class="dica">Cai na conta: ${rs(cai(u))}.${i === f.usos.length - 1 && cai(u) < resta ? ` Faltam ${rs(resta - cai(u))} para pagar o fornecedor.` : ''}</p>`}
+      ${taxa != null && taxa >= 0 && html`<p class="dica">Ficou na maquininha: ${rs(taxa)}${u.valor ? ` (${pct(taxa / u.valor * 100)})` : ''}.${i === f.usos.length - 1 && cai(u) < resta ? ` Faltam ${rs(resta - cai(u))} para pagar o fornecedor.` : ''}</p>`}
       <${Campo} id=${`u${i}-fat`} rotulo="Primeira parcela na fatura de"><select id=${`u${i}-fat`} value=${u.fatura1} onChange=${e => mudar({ fatura1: e.target.value, fatManual: true })}>${meses.map(x => html`<option key=${x} value=${x}>${mesNome(x)}, vence ${dataMini(noDia(x, c.venc))}</option>`)}</select><//>`}</div>`;
 }
 
@@ -1426,7 +1425,7 @@ function dadosDemo() {
     });
     const cartoesUsados = Object.fromEntries(ids.map((cid, j) => {
       const c = cartoes.find(x => x.id === cid), valor = ids.length === 1 ? passado : j ? passado - 500000 : 500000;
-      return [j, { cartaoId: cid, parceiroId: c.parceiroId, valor, n, taxaTipo: 'pct', taxa, fatura1: primeiraFatura(data, c.venc, c.fech), pct: parceiros.find(p => p.id === c.parceiroId).pct, pagoEm: atras > 40 ? maisDias(data, 20) : null }];
+      return [j, { cartaoId: cid, parceiroId: c.parceiroId, valor, n, liquido: valor - Math.round(valor * taxa / 100), fatura1: primeiraFatura(data, c.venc, c.fech), pct: parceiros.find(p => p.id === c.parceiroId).pct, pagoEm: atras > 40 ? maisDias(data, 20) : null }];
     }));
     const criadoEm = new Date(Date.now() - atras * 864e5 - i * 6e4).toISOString(), por = i % 3 ? 'Bia' : 'Caio';
     return { id: 'v' + (i + 1), modelo, cliente, fone: '', data, valor: real(venda), forma: i % 4 === 1 ? 'Dinheiro' : 'Pix', lembrete: 1, fornecedorId, custo: real(custo), outros: i % 5 === 2 ? 6000 : 0, obs: i === 4 ? 'Falta receber R$ 120 da capinha e da película.' : '', pendente: i === 4, parcelas, cartoes: cartoesUsados, criadoEm, criadoPor: por, mudadoEm: criadoEm, mudadoPor: por };
@@ -1440,7 +1439,7 @@ function dadosDemo() {
 /* =====================================================================
    7. ENTRADA COM O CÓDIGO E MONTAGEM DO APP
    ===================================================================== */
-const VERSAO = '1.0';
+const VERSAO = '1.1';
 let FASE = 'abrindo', FALHA = '', NUVEM = null; // fases: abrindo, entrada, app, parado
 
 function aplicarTema() {
