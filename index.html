@@ -245,7 +245,8 @@ input[type=search]::-webkit-search-cancel-button{-webkit-appearance:none}
 .msg-erro{color:var(--vermelho);font-size:14.5px;margin-top:5px}
 .dica{color:var(--fraca);font-size:14.5px;margin-top:6px}
 .dois{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px;margin-top:14px;align-items:start}
-.dois .f{margin-top:0}
+.dois .f,.solo .f{margin-top:0}
+.solo{margin-top:14px}
 .din{position:relative}
 .din span{position:absolute;left:13px;top:0;height:50px;display:flex;align-items:center;color:var(--fraca);font-size:16px;pointer-events:none}
 .f .din input{padding-left:44px;font-family:var(--num);font-weight:600;font-variant-numeric:tabular-nums;font-size:19px}
@@ -425,8 +426,9 @@ const dividir = (total, n) => { const b = Math.floor(total / n), r = total - b *
 const taxaDoUso = u => !u.valor ? 0 : u.liquido != null ? u.valor - u.liquido // vendas novas: pelo que caiu na conta
   : !u.taxa ? 0 : u.taxaTipo === 'valor' ? u.taxa : Math.round(u.valor * u.taxa / 100); // vendas registradas antes da mudança
 
-function calcularLucro({ valor, custo, outros, usos }) {
-  const taxas = usos.map(taxaDoUso), taxa = soma(taxas);
+function calcularLucro({ valor, custo, outros, usos, cartaoCliente }) {
+  const taxaCli = valor && cartaoCliente?.liquido != null ? valor - cartaoCliente.liquido : 0; // pago no cartão do próprio cliente
+  const taxas = usos.map(taxaDoUso), taxa = soma(taxas) + taxaCli;
   const lucro = (valor || 0) - (custo || 0) - taxa - (outros || 0);
   const passado = soma(usos.map(u => u.valor || 0));
   const partes = usos.map(u => {
@@ -471,6 +473,14 @@ function planoParcelas({ valor, entrada, n, venc1, data, parcelas = [], fixas = 
   return lista;
 }
 
+/* Como o cliente pagou: À vista (Pix ou dinheiro), Cartão cliente ou Promissória (com cartão de parceiro) */
+const MODOS = ['À vista', 'Cartão cliente', 'Promissória'];
+function modoDe(v, usos, lista) {
+  if (MODOS.includes(v.forma)) return v.forma;
+  if (usos.length) return 'Promissória';                        // vendas registradas antes desta versão
+  if (v.forma === 'Cartão') return 'Cartão cliente';
+  return lista.length <= 1 ? 'À vista' : 'Promissória';
+}
 /* Deixa a venda pronta para as telas: parcelas em lista, cartões em lista e lucro calculado */
 function prepararVenda(v) {
   const lista = Object.entries(v.parcelas || {}).map(([k, p]) => ({
@@ -478,10 +488,10 @@ function prepararVenda(v) {
     cobradoEm: p.cobradoEm || null, cobradoPor: p.cobradoPor || null, saldo: Math.max(0, (p.valor || 0) - (p.recebido || 0))
   })).sort((a, b) => a.k - b.k);
   const usos = Object.entries(v.cartoes || {}).map(([i, u]) => ({ ...u, i: +i })).sort((a, b) => a.i - b.i);
-  return { ...v, lista, usos, n: lista.filter(p => p.k > 0).length, conta: calcularLucro({ ...v, usos }), recebido: soma(lista.map(p => p.recebido)), aReceber: soma(lista.map(p => p.saldo)) };
+  return { ...v, lista, usos, modo: modoDe(v, usos, lista), n: lista.filter(p => p.k > 0).length, conta: calcularLucro({ ...v, usos }), recebido: soma(lista.map(p => p.recebido)), aReceber: soma(lista.map(p => p.saldo)) };
 }
 
-const nomeParcela = (v, k) => k === 0 ? 'entrada' : v.n === 1 ? (v.lista.length > 1 ? 'parcela única' : 'à vista') : `${k} de ${v.n}`;
+const nomeParcela = (v, k) => k === 0 ? 'entrada' : v.modo === 'Cartão cliente' ? 'no cartão do cliente' : v.n === 1 ? (v.lista.length > 1 ? 'parcela única' : 'à vista') : `${k} de ${v.n}`;
 
 /* recebida | atrasada | hoje | lembrar | futura */
 function situacao(v, p, dia = hoje()) {
@@ -698,11 +708,11 @@ async function entregarArquivo(nome, tipo, conteudo) {
 }
 function planilhaVendas() {
   const c = s => { s = String(s ?? ''); if (/^[=+\-@]/.test(s) && !/^-?[\d.,]+$/.test(s)) s = "'" + s; return /[;"\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; }, n = x => (x / 100).toFixed(2).replace('.', ',');
-  const cab = ['Data', 'Modelo', 'Cliente', 'WhatsApp', 'Valor da venda', 'Forma de pagamento', 'Entrada', 'Parcelas', 'Recebido', 'A receber', 'Fornecedor', 'Pago ao fornecedor', 'Cartão', 'Parceiro', 'Passado no cartão', 'Caiu na conta', 'Parcelas no cartão', 'Primeira fatura', 'Taxa da maquininha', 'Outros custos', 'Lucro', 'Lucro do parceiro', 'Parceiro pago', 'Lucro da loja', 'Observações'];
+  const cab = ['Data', 'Modelo', 'Cliente', 'WhatsApp', 'Valor da venda', 'Forma de pagamento', 'Entrada', 'Parcelas', 'Recebido', 'A receber', 'Fornecedor', 'Pago ao fornecedor', 'Cartão do parceiro', 'Parceiro', 'Passado no cartão', 'Caiu na conta', 'Parcelas no cartão', 'Primeira fatura', 'Taxa da maquininha', 'Outros custos', 'Lucro', 'Lucro do parceiro', 'Parceiro pago', 'Lucro da loja', 'Observações'];
   const lin = D.vendas.map(v => {
     const us = v.usos, nomes = f => us.map(f).join(' + ');
-    return [dataBarra(v.data), v.modelo, v.cliente, foneTexto(v.fone), n(v.valor || 0), v.forma, n(v.lista.find(p => p.k === 0)?.valor || 0), v.n, n(v.recebido), n(v.aReceber), achar('fornecedores', v.fornecedorId)?.nome || '', v.custo == null ? '' : n(v.custo),
-      nomes(u => { const x = achar('cartoes', u.cartaoId); return x ? nomeCartao(x) : 'Cartão removido'; }), nomes(u => achar('parceiros', u.parceiroId)?.nome || ''), nomes(u => n(u.valor || 0)), nomes(u => n((u.valor || 0) - taxaDoUso(u))), nomes(u => u.n), nomes(u => u.fatura1), n(v.conta.taxa), n(v.outros || 0),
+    return [dataBarra(v.data), v.modelo, v.cliente, foneTexto(v.fone), n(v.valor || 0), v.modo, n(v.lista.find(p => p.k === 0)?.valor || 0), v.n, n(v.recebido), n(v.aReceber), achar('fornecedores', v.fornecedorId)?.nome || '', v.custo == null ? '' : n(v.custo),
+      nomes(u => { const x = achar('cartoes', u.cartaoId); return x ? nomeCartao(x) : 'Cartão removido'; }), nomes(u => achar('parceiros', u.parceiroId)?.nome || ''), nomes(u => n(u.valor || 0)), us.length ? nomes(u => n((u.valor || 0) - taxaDoUso(u))) : v.cartaoCliente?.liquido != null ? n(v.cartaoCliente.liquido) : '', us.length ? nomes(u => u.n) : v.cartaoCliente?.n || '', nomes(u => u.fatura1), n(v.conta.taxa), n(v.outros || 0),
       v.conta.completo ? n(v.conta.lucro) : '', v.conta.completo ? n(v.conta.parceiros) : '', us.length ? (us.every(u => u.pagoEm) ? 'Sim' : 'Não') : '', v.conta.completo ? n(v.conta.loja) : '', v.obs || ''].map(c).join(';');
   });
   return '\ufeff' + [cab.join(';'), ...lin].join('\r\n');
@@ -1019,11 +1029,11 @@ function PagVenda({ id }) {
   const li = (t, val, cls = '') => html`<div class=${cls}><dt>${t}</dt><dd>${val}</dd></div>`;
   return html`<${TopoPag} titulo=${v.cliente} sobre><button class="elo" onClick=${() => nav.abrir('formVenda', { id })}>Editar</button><//>
   <div class="miolo" onScroll=${aoRolar}>
-    <div class="capa"><h2>${v.modelo}</h2><p>${v.cliente}${v.fone ? ', ' + foneTexto(v.fone) : ''}</p><${Grande} c=${v.valor} /><p>${dataTexto(v.data)}${v.forma ? ', ' + (NA_FORMA[v.forma] || v.forma) : ''}</p></div>
+    <div class="capa"><h2>${v.modelo}</h2><p>${v.cliente}${v.fone ? ', ' + foneTexto(v.fone) : ''}</p><${Grande} c=${v.valor} /><p>${dataTexto(v.data)}${', ' + NA_FORMA[v.modo]}</p></div>
     ${proxima && html`<div class="par-b"><a class="b" href=${linkWhats(v.fone, textoCobranca(v, proxima))} target="_blank" rel="noopener" onClick=${() => marcarCobrado(v, proxima)}><${Ic} n="msg" t=${20} />Cobrar</a>
       <button class="b" onClick=${() => nav.abrir('agenda', { id })}><${Ic} n="agenda" t=${20} />Pôr na agenda</button></div>`}
 
-    <${Secao} titulo="Parcelas do cliente"><span class="suave">${v.lista.length === 1 ? (pagas ? 'recebida' : 'em aberto') : `${pagas} de ${v.lista.length} recebidas`}</span><//>
+    <${Secao} titulo=${v.modo === 'Promissória' ? 'Parcelas do cliente' : 'Pagamento'}><span class="suave">${v.lista.length === 1 ? (pagas ? 'recebida' : 'em aberto') : `${pagas} de ${v.lista.length} recebidas`}</span><//>
     <div class="medida" aria-hidden="true"><i style=${{ width: (v.valor ? Math.min(100, v.recebido / v.valor * 100) : 0) + '%' }}></i></div>
     <ul>${v.lista.map(p => { const st = situacao(v, p); return html`<li class="par" key=${p.k}>
       <button class="bola" aria-pressed=${st === 'recebida'} aria-label=${`Marcar ${nomeParcela(v, p.k)} como recebida`} onClick=${() => st === 'recebida' ? receberParcela(v, p, 0) : receberParcela(v, p, p.valor, hoje())}><span><${Ic} n="ok" t=${18} /></span></button>
@@ -1035,7 +1045,7 @@ function PagVenda({ id }) {
     <${Secao} titulo="Lucro" />
     <dl class="conta">${li('Venda', rs(v.valor))}
       ${li(forn ? `Fornecedor, ${forn.nome}` : 'Fornecedor', v.custo == null ? 'falta informar' : rs(-v.custo))}
-      ${v.usos.length > 0 && li('Taxa da maquininha', c.taxa ? rs(-c.taxa) : rs(0))}${v.outros > 0 && li('Outros custos', rs(-v.outros))}
+      ${(v.usos.length > 0 || v.cartaoCliente) && li('Taxa da maquininha', c.taxa ? rs(-c.taxa) : rs(0))}${v.outros > 0 && li('Outros custos', rs(-v.outros))}
       ${c.completo ? html`${li('Lucro', rs(c.lucro), 'tot')}
         ${parceiros.map(x => html`<div class="forte com-b"><dt>${x.nome}, ${pct(x.pct)}<br /><button class=${'mini ' + (x.em ? 'on' : '')} style="margin-top:6px" onClick=${() => pagarParceiro(v, x.quais, !x.em)}><${Ic} n="ok" t=${16} />${x.em ? 'Pago em ' + dataMini(x.em) : 'Marcar como pago'}</button></dt><dd>${rs(x.valor)}</dd></div>`)}
         ${li('Loja', rs(c.loja), 'forte')}` : html`<div><dt>Edite a venda e informe quanto foi pago ao fornecedor para ver o lucro.</dt></div>`}</dl>
@@ -1045,6 +1055,7 @@ function PagVenda({ id }) {
         <span><strong>${x ? nomeCartao(x) : 'Cartão removido'}</strong><span class="sub" style="white-space:normal">${achar('parceiros', u.parceiroId)?.nome || ''}, ${periodo(u.fatura1, fim)}</span></span>
         <span class="fim"><span class="num">${rs(u.valor)}</span><span class="sub">${u.n}x de ${num(vs[vs.length - 1])}</span></span></button>`; })}`}
 
+    ${v.cartaoCliente && html`<${Secao} titulo="Cartão do cliente" /><dl class="conta"><div><dt>Parcelas</dt><dd>${v.cartaoCliente.n}x de ${num(Math.floor(v.valor / v.cartaoCliente.n))}</dd></div><div><dt>Caiu na conta</dt><dd>${v.cartaoCliente.liquido == null ? 'falta informar' : rs(v.cartaoCliente.liquido)}</dd></div></dl>`}
     ${(v.obs || v.pendente) && html`<${Secao} titulo="Observações">${v.pendente && html`<button class="mini" onClick=${() => resolverPendencia(v)}><${Ic} n="ok" t=${16} />Resolver</button>`}<//><p class=${'nota ' + (v.pendente ? 'pend' : '')}>${v.pendente ? 'Pendente: ' : ''}${v.obs || 'sem descrição'}</p>`}
     <p class="rodape">Registrada por ${v.criadoPor || 'alguém'}${v.criadoEm ? ' em ' + dataBarra(isoDe(new Date(v.criadoEm))) : ''}.${v.mudadoEm && v.mudadoEm !== v.criadoEm ? ` Última mudança por ${v.mudadoPor || 'alguém'} em ${dataBarra(isoDe(new Date(v.mudadoEm)))}.` : ''}</p>
     <div class="pilha-b"><button class="b perigo" onClick=${() => excluirVenda(id)}><${Ic} n="lixo" t=${20} />Excluir venda</button></div>
@@ -1088,18 +1099,24 @@ function FolhaAgenda({ id }) {
 }
 
 /* ---------- FORMULÁRIO DA VENDA ---------- */
-const NA_FORMA = { Pix: 'no Pix', Dinheiro: 'em dinheiro', 'Cartão': 'no cartão', Boleto: 'no boleto', 'Transferência': 'por transferência' }, FORMAS = Object.keys(NA_FORMA);
+const NA_FORMA = { 'À vista': 'à vista', 'Cartão cliente': 'no cartão do cliente', 'Promissória': 'na promissória' };
+const DICA_MODO = { 'À vista': 'Pix ou dinheiro.', 'Cartão cliente': 'Parcelado no cartão do próprio cliente.', 'Promissória': 'O cliente paga em parcelas para a loja, e a compra sai no cartão de um parceiro.' };
 const LEMBRETES = [[0, 'No dia do vencimento'], [1, '1 dia antes'], [2, '2 dias antes'], [3, '3 dias antes'], [5, '5 dias antes'], [7, '1 semana antes'], [-1, 'Sem lembrete']];
 const usoNovo = n => ({ cartaoId: null, parceiroId: null, valor: null, n, liquido: null, fatura1: null, pct: null });
-const vencPadrao = f => f.n === 1 && !f.entrada ? f.data : noDia(maisMeses(mesDe(f.data), 1), diaDe(f.data));
+const vencPadrao = f => noDia(maisMeses(mesDe(f.data), 1), diaDe(f.data));
+const promissoria = f => f.forma === 'Promissória';
+/* à vista e no cartão do cliente: um pagamento só, no dia da venda */
+const efetivo = f => promissoria(f) ? f : { ...f, n: 1, entrada: null, venc1: f.data, fixas: {} };
 function vendaNova() {
-  const u = D.vendas.slice().sort((a, b) => (a.criadoEm || '') < (b.criadoEm || '') ? 1 : -1)[0], n = u?.n || 10; // começa com o que foi usado na última venda
-  const f = { modelo: '', cliente: '', fone: '', data: hoje(), valor: null, forma: u?.forma || 'Pix', entrada: null, n, lembrete: u?.lembrete ?? 1, fornecedorId: null, custo: null, usos: [usoNovo(n)], outros: null, obs: '', pendente: false, parcelas: [], fixas: {}, jaRecebi: true };
-  f.venc1 = vencPadrao(f); return f;
+  const l = D.vendas.slice().sort((a, b) => (a.criadoEm || '') < (b.criadoEm || '') ? 1 : -1), u = l[0], n = l.find(v => v.modo === 'Promissória')?.n || 10; // começa como na última venda
+  const f = { modelo: '', cliente: '', fone: '', data: hoje(), valor: null, forma: u?.modo || 'À vista', entrada: null, n, cn: l.find(v => v.cartaoCliente)?.cartaoCliente.n || 10, cliq: null, lembrete: u?.lembrete ?? 1, fornecedorId: null, custo: null, usos: [usoNovo(n)], outros: null, obs: '', pendente: false, parcelas: [], fixas: {}, jaRecebi: true };
+  f.venc1 = vencPadrao(f); f.parcelas = planoParcelas(efetivo(f)); return f;
 }
 function vendaParaForm(v) {
   const p1 = v.lista.find(p => p.k === 1);
-  return { modelo: v.modelo, cliente: v.cliente, fone: v.fone || '', data: v.data, valor: v.valor, forma: v.forma || '', entrada: v.lista.find(p => p.k === 0)?.valor || null, n: v.n || 1, venc1: p1 ? p1.venc : vencPadrao({ ...v, n: 2 }), vencManual: true,
+  const pr = v.modo === 'Promissória';
+  return { modelo: v.modelo, cliente: v.cliente, fone: v.fone || '', data: v.data, valor: v.valor, forma: v.modo, forma0: v.modo, entrada: pr ? v.lista.find(p => p.k === 0)?.valor || null : null, n: pr ? v.n || 1 : 10, venc1: pr && p1 ? p1.venc : vencPadrao(v), vencManual: pr,
+    cn: v.cartaoCliente?.n || 10, cliq: v.cartaoCliente?.liquido ?? null, jaRecebi: true,
     lembrete: v.lembrete ?? 1, fornecedorId: v.fornecedorId || null, custo: v.custo ?? null, usos: v.usos.length ? v.usos.map(u => ({ ...u, liquido: u.valor ? u.valor - taxaDoUso(u) : u.liquido ?? null, nManual: true, fatManual: true })) : [usoNovo(v.n || 1)], outros: v.outros || null, obs: v.obs || '', pendente: !!v.pendente,
     parcelas: v.lista.map(({ k, valor, venc }) => ({ k, valor, venc })), fixas: Object.fromEntries(v.lista.filter(p => p.recebido > 0).map(p => [p.k, true])) };
 }
@@ -1107,7 +1124,8 @@ function vendaParaForm(v) {
 function acertarVenda(f, antes) {
   const mudou = k => f[k] !== antes[k];
   if ((mudou('data') || mudou('n') || mudou('entrada')) && !f.vencManual) f.venc1 = vencPadrao(f);
-  if (['valor', 'entrada', 'n', 'venc1', 'data'].some(mudou) && dataValida(f.venc1)) f.parcelas = planoParcelas(f, !mudou('venc1') && !(mudou('data') && !f.vencManual));
+  if (mudou('forma')) f.parcelas = planoParcelas(efetivo(f), promissoria(f) && f.forma === f.forma0);
+  else if (['valor', 'entrada', 'n', 'venc1', 'data'].some(mudou) && dataValida(f.venc1)) f.parcelas = planoParcelas(efetivo(f), promissoria(f) && !mudou('venc1') && !(mudou('data') && !f.vencManual));
   if (mudou('data')) f.parcelas = f.parcelas.map(p => p.k === 0 && p.venc === antes.data ? { ...p, venc: f.data } : p); // a entrada acompanha a data da venda
   f.usos = f.usos.map(u => {
     const c = achar('cartoes', u.cartaoId), x = { ...u };
@@ -1126,10 +1144,11 @@ function FormVenda({ id, t }) {
   t.mudou = () => sujo.current;
   t.sair = async () => { if (!sujo.current || await confirmar(id ? 'Descartar as mudanças?' : 'Descartar esta venda?', 'O que você preencheu não foi salvo.', 'Descartar', true)) { sujo.current = false; nav.fechar(); } };
 
-  const usos = f.usos.filter(u => u.cartaoId), c = calcularLucro({ ...f, usos });
+  const pr = promissoria(f), cc = f.forma === 'Cartão cliente', usos = pr ? f.usos.filter(u => u.cartaoId) : [];
+  const c = calcularLucro({ ...f, usos, cartaoCliente: cc ? { liquido: f.cliq } : null }), taxaCli = cc && f.valor && f.cliq != null ? f.valor - f.cliq : null;
   const totalP = soma(f.parcelas.map(p => p.valor)), dif = (f.valor || 0) - totalP, forn = achar('fornecedores', f.fornecedorId);
   const minP = Math.max(1, ...Object.keys(f.fixas).map(Number)), livres = f.parcelas.filter(p => p.k > 0 && !f.fixas[p.k]);
-  const naHora = !id && f.valor > 0 && (f.entrada ? f.parcelas.find(p => p.k === 0) : f.n === 1 && f.venc1 <= hoje() ? f.parcelas[0] : null);
+  const naHora = (!id || f.forma !== f.forma0) && f.valor > 0 && (pr ? f.entrada && f.parcelas.find(p => p.k === 0) : f.forma === 'À vista' ? f.parcelas[0] : null);
 
   function salvar() {
     const e = {}, ordem = [], er = (k, x) => { if (!e[k]) { e[k] = x; ordem.push(k); } };
@@ -1137,11 +1156,13 @@ function FormVenda({ id, t }) {
     if (!f.cliente.trim()) er('v-cliente', 'Escreva o nome do cliente.');
     if (!dataValida(f.data)) er('v-data', 'Escolha a data da venda.');
     if (!f.valor) er('v-valor', 'Informe o valor da venda.');
-    if (f.entrada && f.valor && f.entrada > f.valor) er('v-entrada', 'A entrada está maior que o valor da venda.');
-    if (!f.entrada && f.fixas[0]) er('v-entrada', 'A entrada já foi recebida. Desfaça o recebimento antes de tirar.');
+    if (cc && f.valor && f.cliq == null) er('v-cliq', 'Informe quanto caiu na conta.');
+    if (cc && f.valor && f.cliq > f.valor) er('v-cliq', 'Caiu mais do que o valor da venda. Confira os dois valores.');
+    if (pr && f.entrada && f.valor && f.entrada > f.valor) er('v-entrada', 'A entrada está maior que o valor da venda.');
+    if (pr && !f.entrada && f.fixas[0]) er('v-entrada', 'A entrada já foi recebida. Desfaça o recebimento antes de tirar.');
     if (f.valor && dif !== 0 && !e['v-entrada']) er('v-ajustar', 'As parcelas precisam somar o valor da venda.');
     if (f.valor && dif === 0 && f.parcelas.some(p => !p.valor)) er('v-ajustar', 'Há parcela com valor zero. Coloque um valor ou reduza o número de parcelas.');
-    f.usos.forEach((u, i) => {
+    if (pr) f.usos.forEach((u, i) => {
       if (u.valor && !u.cartaoId) er(`u${i}-cartao`, 'Escolha em qual cartão esse valor foi passado.');
       if (u.cartaoId && !u.valor) er(`u${i}-valor`, 'Informe quanto foi passado no cartão.');
       if (u.cartaoId && u.valor && u.liquido == null) er(`u${i}-liq`, 'Informe quanto caiu na conta.');
@@ -1152,10 +1173,13 @@ function FormVenda({ id, t }) {
     const atual = id ? achar('vendas', id) : null; // o mais recente, com o que outro aparelho possa ter marcado
     if (id && !atual) { recado('Esta venda foi excluída em outro aparelho.'); sujo.current = false; nav.fechar(); return; }
     const somem = atual ? atual.lista.filter(p => p.recebido > 0 && !f.parcelas.some(x => x.k === p.k)) : [];
+    if (atual && f.forma !== f.forma0 && (pr || f.forma0 === 'Promissória') && atual.recebido > 0) { setErros({ 'v-forma': 'Esta venda já tem pagamento recebido. Na tela da venda, desfaça o recebimento antes de mudar a forma de pagamento.' }); irAoErro(['v-forma']); return; }
     if (somem.length) { setErros({ 'v-n': `A parcela ${somem[0].k} já tem recebimento. Desfaça antes de reduzir as parcelas.` }); irAoErro(['v-n']); return; }
     const doc = {
       modelo: f.modelo.trim(), cliente: f.cliente.trim(), fone: foneLimpo(f.fone), data: f.data, valor: f.valor, forma: f.forma, lembrete: f.lembrete, fornecedorId: f.fornecedorId, custo: f.custo, outros: f.outros || 0, obs: f.obs.trim(), pendente: f.pendente,
-      parcelas: Object.fromEntries(f.parcelas.map(p => { const a = atual?.parcelas?.[p.k] || {}, ja = naHora && f.jaRecebi && naHora.k === p.k; return [p.k, { recebido: ja ? p.valor : 0, recebidoEm: ja ? f.data : null, ...a, valor: p.valor, venc: p.venc }]; })),
+      parcelas: Object.fromEntries(f.parcelas.map(p => { const a = atual?.parcelas?.[p.k] || {}, ja = cc || naHora && f.jaRecebi && naHora.k === p.k;
+        return [p.k, { recebido: 0, recebidoEm: null, ...a, ...(ja ? { recebido: p.valor, recebidoEm: f.data } : {}), valor: p.valor, venc: p.venc }]; })),
+      cartaoCliente: cc ? { n: f.cn, liquido: f.cliq } : null,
       cartoes: Object.fromEntries(usos.map((u, i) => { const a = atual?.cartoes?.[u.i]; return [i, { cartaoId: u.cartaoId, parceiroId: u.parceiroId, valor: u.valor, n: u.n, liquido: u.liquido, fatura1: u.fatura1, pct: u.pct || 0, pagoEm: a && a.parceiroId === u.parceiroId ? a.pagoEm || null : null }]; })),
       ...carimbo()
     };
@@ -1178,10 +1202,16 @@ function FormVenda({ id, t }) {
     </section>
 
     <section class="grupo"><h3>Pagamento do cliente</h3>
-      <div class="dois" style="margin-top:0"><${Campo} id="v-valor" rotulo="Valor da venda" erro=${erros['v-valor']}><${Dinheiro} id="v-valor" valor=${f.valor} mudar=${x => m({ valor: x })} /><//>
-      <${Campo} id="v-entrada" rotulo="Entrada" opc erro=${erros['v-entrada']}><${Dinheiro} id="v-entrada" valor=${f.entrada} mudar=${x => m({ entrada: x })} /><//></div>
-      <div class="f"><span class="rotulo" id="rot-forma">Forma de pagamento</span><div class="fichas" role="group" aria-labelledby="rot-forma">${FORMAS.map(x => html`<button type="button" class="ficha" key=${x} aria-pressed=${f.forma === x} onClick=${() => m({ forma: x })}>${x}</button>`)}</div></div>
-      <div class="dois"><${Campo} id="v-n" rotulo="Parcelas" erro=${erros['v-n']}><select id="v-n" value=${f.n} onChange=${e => m({ n: +e.target.value })}>${Array.from({ length: 24 }, (_, i) => i + 1).filter(n => n >= minP).map(n => html`<option key=${n} value=${n}>${n === 1 && !f.entrada ? 'À vista' : n + 'x' + (f.valor ? ' de ' + num(Math.floor(Math.max(0, f.valor - (f.entrada || 0)) / n)) : '')}</option>`)}</select><//>
+      <div class=${'f ' + (erros['v-forma'] ? 'erro' : '')} style="margin-top:0"><span class="rotulo" id="rot-forma">Forma de pagamento</span><div class="fichas" role="group" aria-labelledby="rot-forma" id="v-forma" tabindex="-1">${MODOS.map(x => html`<button type="button" class="ficha" key=${x} aria-pressed=${f.forma === x} onClick=${() => m({ forma: x })}>${x}</button>`)}</div>
+        ${erros['v-forma'] ? html`<p class="msg-erro" role="alert">${erros['v-forma']}</p>` : html`<p class="dica">${DICA_MODO[f.forma]}</p>`}</div>
+      <div class=${pr ? 'dois' : 'solo'}><${Campo} id="v-valor" rotulo="Valor da venda" erro=${erros['v-valor']}><${Dinheiro} id="v-valor" valor=${f.valor} mudar=${x => m({ valor: x })} /><//>
+      ${pr && html`<${Campo} id="v-entrada" rotulo="Entrada" opc erro=${erros['v-entrada']}><${Dinheiro} id="v-entrada" valor=${f.entrada} mudar=${x => m({ entrada: x })} /><//>`}</div>
+      ${f.forma === 'À vista' && naHora && html`<${Liga} ligado=${f.jaRecebi} mudar=${x => m({ jaRecebi: x })}>Já recebi o pagamento<//>`}
+      ${cc && html`<div class="dois"><${Campo} id="v-cn" rotulo="Parcelas no cartão"><select id="v-cn" value=${f.cn} onChange=${e => m({ cn: +e.target.value })}>${Array.from({ length: 24 }, (_, i) => i + 1).map(n => html`<option key=${n} value=${n}>${n}x${f.valor ? ' de ' + num(Math.floor(f.valor / n)) : ''}</option>`)}</select><//>
+        <${Campo} id="v-cliq" rotulo="Caiu na conta" erro=${erros['v-cliq']}><${Dinheiro} id="v-cliq" valor=${f.cliq} mudar=${x => m({ cliq: x })} /><//></div>
+        ${taxaCli != null && taxaCli >= 0 && html`<p class="dica">Ficou na maquininha: ${rs(taxaCli)}${f.valor ? ` (${pct(taxaCli / f.valor * 100)})` : ''}.</p>`}`}
+      ${pr && html`
+      <div class="dois"><${Campo} id="v-n" rotulo="Parcelas" erro=${erros['v-n']}><select id="v-n" value=${f.n} onChange=${e => m({ n: +e.target.value })}>${Array.from({ length: 24 }, (_, i) => i + 1).filter(n => n >= minP).map(n => html`<option key=${n} value=${n}>${n + 'x' + (f.valor ? ' de ' + num(Math.floor(Math.max(0, f.valor - (f.entrada || 0)) / n)) : '')}</option>`)}</select><//>
       <${Campo} id="v-venc1" rotulo=${f.n === 1 && !f.entrada ? 'Pagamento em' : '1º vencimento'}><input id="v-venc1" type="date" value=${f.venc1} onInput=${e => dataValida(e.target.value) && m({ venc1: e.target.value, vencManual: true })} /><//></div>
       ${naHora && html`<${Liga} ligado=${f.jaRecebi} mudar=${x => m({ jaRecebi: x })}>${naHora.k === 0 ? 'Já recebi a entrada' : 'Já recebi o pagamento'}<//>`}
       ${f.valor > 0 && f.parcelas.length > 1 && html`<button type="button" class="elo" style="margin:8px 0 0" id="v-ajustar" aria-expanded=${ajustar} onClick=${() => setAjustar(!ajustar)}>${ajustar ? 'Esconder o ajuste' : 'Ajustar datas e valores das parcelas'}</button>`}
@@ -1189,7 +1219,7 @@ function FormVenda({ id, t }) {
         <div class="f"><${Dinheiro} id=${'aj-' + p.k} aria-label=${'Valor da parcela ' + p.k} valor=${p.valor} mudar=${x => p.k === 0 ? m({ entrada: x }) : mp(p.k, { valor: x || 0 })} /></div></div>`)}
       ${erros['v-ajustar'] && dif === 0 && html`<div class="aviso-soma" role="alert">${erros['v-ajustar']}</div>`}
       ${f.valor > 0 && dif !== 0 && !(f.entrada > f.valor) && html`<div class="aviso-soma" role="alert">As parcelas somam ${rs(totalP)}, ${dif > 0 ? 'faltam' : 'sobram'} ${rs(Math.abs(dif))}. ${livres.length > 0 && html`<button type="button" onClick=${() => { const u = livres[livres.length - 1]; if (u.valor + dif >= 0) mp(u.k, { valor: u.valor + dif }); else m(a => ({ parcelas: planoParcelas(a, true) })); }}>Acertar na última parcela</button>`}</div>`}
-      <${Campo} id="v-lembrete" rotulo="Lembrete de cobrança" dica=${f.lembrete < 0 ? 'A parcela só aparece em Cobrar agora no dia em que vencer.' : 'Nesse dia a parcela aparece em Cobrar agora. Para o celular tocar com o app fechado, toque em Pôr na agenda depois de salvar.'}><select id="v-lembrete" value=${f.lembrete} onChange=${e => m({ lembrete: +e.target.value })}>${LEMBRETES.map(([n, x]) => html`<option key=${n} value=${n}>${x}</option>`)}</select><//>
+      <${Campo} id="v-lembrete" rotulo="Lembrete de cobrança" dica=${f.lembrete < 0 ? 'A parcela só aparece em Cobrar agora no dia em que vencer.' : 'Nesse dia a parcela aparece em Cobrar agora. Para o celular tocar com o app fechado, toque em Pôr na agenda depois de salvar.'}><select id="v-lembrete" value=${f.lembrete} onChange=${e => m({ lembrete: +e.target.value })}>${LEMBRETES.map(([n, x]) => html`<option key=${n} value=${n}>${x}</option>`)}</select><//>`}
     </section>
 
     <section class="grupo"><h3>Fornecedor</h3>
@@ -1197,10 +1227,10 @@ function FormVenda({ id, t }) {
       <${Campo} id="v-custo" rotulo="Valor pago ao fornecedor"><${Dinheiro} id="v-custo" valor=${f.custo} mudar=${x => m({ custo: x })} /><//>
     </section>
 
-    <section class="grupo"><h3>Cartão do parceiro</h3>
+    ${pr && html`<section class="grupo"><h3>Cartão do parceiro</h3>
       ${f.usos.map((u, i) => html`<${BlocoUso} key=${i} u=${u} i=${i} f=${f} erros=${erros} mudar=${x => mu(i, x)} tirar=${f.usos.length > 1 ? () => m(a => ({ usos: a.usos.filter((_, j) => j !== i) })) : null} />`)}
       ${f.usos[f.usos.length - 1].cartaoId && f.usos.length < 4 && html`<button type="button" class="elo" style="margin:14px 0 0" onClick=${() => m(a => ({ usos: [...a.usos, usoNovo(a.n)] }))}>Usar mais um cartão nesta venda</button>`}
-    </section>
+    </section>`}
 
     <section class="grupo"><h3>Lucro</h3>
       <${Campo} id="v-outros" rotulo="Outros custos" opc dica="Frete, capa, película."><${Dinheiro} id="v-outros" valor=${f.outros} mudar=${x => m({ outros: x })} /><//>
@@ -1403,10 +1433,10 @@ function dadosDemo() {
     [1, 'iPhone 17 256 GB', 'João Pedro Lima', 6890, 5350, 'f1', 'c1', 12.4, 12, 0], [3, 'iPhone 15 128 GB', 'Ana Beatriz Souza', 4690, 3620, 'f2', 'c3', 10.9, 10, 500],
     [6, 'iPhone 16 Pro 256 GB', 'Marcos Vinícius Rocha', 7990, 6240, 'f1', 'c2', 12.4, 12, 1000], [9, 'iPhone 13 128 GB', 'Larissa Nogueira', 2990, 2290, 'f3', 'c5', 7.9, 6, 0],
     [12, 'iPhone 14 128 GB', 'Paulo Henrique Dias', 3790, 2950, 'f2', 'c1', 10.9, 10, 300], [15, 'iPhone 17 Pro Max 256 GB', 'Fernanda Alves', 10990, 8890, 'f1', 'c4+c2', 12.4, 12, 0],
-    [18, 'iPhone 15 Pro 128 GB', 'Thiago Barreto', 5490, 4290, 'f3', 'c4', 10.9, 10, 0], [24, 'iPhone 16 128 GB', 'Juliana Castro', 5390, 4180, 'f1', 'c3', 12.4, 12, 0],
-    [29, 'iPhone 13 128 GB', 'Carlos Eduardo Pinto', 2950, 2270, 'f2', 'c5', 7.9, 6, 0], [33, 'iPhone 14 Pro 256 GB', 'Patrícia Nunes', 4890, 3790, 'f3', 'c1', 10.9, 10, 500],
+    [18, 'iPhone 15 Pro 128 GB', 'Thiago Barreto', 5490, 4290, 'f3', 'c4', 10.9, 10, 0], [24, 'iPhone 16 128 GB', 'Juliana Castro', 5390, 4180, 'f1', 'cli', 12.4, 12, 0],
+    [29, 'iPhone 13 128 GB', 'Carlos Eduardo Pinto', 2950, 2270, 'f2', '', 0, 1, 0], [33, 'iPhone 14 Pro 256 GB', 'Patrícia Nunes', 4890, 3790, 'f3', 'c1', 10.9, 10, 500],
     [37, 'iPhone Air 256 GB', 'Bruno Martins', 6990, 5490, 'f1', 'c2', 12.4, 12, 0], [41, 'iPhone 15 128 GB', 'Renata Freitas', 4650, 3610, 'f2', 'c4', 10.9, 10, 0],
-    [45, 'iPhone 12 64 GB', 'Gustavo Pires', 2190, 1650, 'f3', '', 0, 4, 0], [54, 'iPhone 16 Pro Max 256 GB', 'Aline Barbosa', 8690, 6890, 'f1', 'c3', 12.4, 12, 1000],
+    [45, 'iPhone 12 64 GB', 'Gustavo Pires', 2190, 1650, 'f3', '', 0, 1, 0], [54, 'iPhone 16 Pro Max 256 GB', 'Aline Barbosa', 8690, 6890, 'f1', 'c3', 12.4, 12, 1000],
     [62, 'iPhone 13 128 GB', 'Felipe Ramos', 3050, 2300, 'f2', 'c1', 10.9, 10, 0], [68, 'iPhone 15 Plus 128 GB', 'Vanessa Duarte', 4890, 3790, 'f3', 'c5', 10.9, 10, 0],
     [75, 'iPhone 14 128 GB', 'Igor Cavalcante', 3690, 2890, 'f2', 'c2', 7.9, 6, 0], [84, 'iPhone 17 256 GB', 'Sabrina Melo', 7190, 5590, 'f1', 'c4', 12.4, 12, 800],
     [95, 'iPhone 13 mini 128 GB', 'Otávio Reis', 2590, 1950, 'f3', 'c1', 7.9, 6, 0], [103, 'iPhone 16e 128 GB', 'Helena Prado', 3890, 2990, 'f1', 'c3', 10.9, 10, 0],
@@ -1415,10 +1445,11 @@ function dadosDemo() {
   const vendas = linhas.map(([atras, modelo, cliente, venda, custo, fornecedorId, cs, taxa, n, entrada], i) => {
     const data = maisDias(H, -atras), hojeNoMes = noDia(maisMeses(mesDe(H), -1), diaDe(H));
     const venc1 = i === 16 ? hojeNoMes : noDia(maisMeses(mesDe(data), 1), diaDe(data));
-    const passado = valorQueCobre(real(custo), taxa) || 0, ids = cs ? cs.split('+') : [];
+    const modo = cs === '' ? 'À vista' : cs === 'cli' ? 'Cartão cliente' : 'Promissória', pr = modo === 'Promissória';
+    const passado = valorQueCobre(real(custo), taxa) || 0, ids = pr ? cs.split('+') : [];
     const parcelas = {};
-    planoParcelas({ valor: real(venda), entrada: real(entrada), n, venc1, data }).forEach(p => {
-      let recebido = p.venc < H ? p.valor : p.k === 0 ? p.valor : 0;
+    planoParcelas(pr ? { valor: real(venda), entrada: real(entrada), n, venc1, data } : { valor: real(venda), n: 1, venc1: data, data }).forEach(p => {
+      let recebido = !pr || p.venc < H ? p.valor : p.k === 0 ? p.valor : 0;
       if (i === 9 && p.k === 1) recebido = 0; if (i === 14 && p.k === 2 && p.venc <= H) recebido = 10000;
       parcelas[p.k] = { valor: p.valor, venc: p.venc, recebido, recebidoEm: recebido ? p.venc : null };
       if (i === 14 && p.k === 2) Object.assign(parcelas[p.k], { cobradoEm: H, cobradoPor: 'Bia' });
@@ -1428,7 +1459,7 @@ function dadosDemo() {
       return [j, { cartaoId: cid, parceiroId: c.parceiroId, valor, n, liquido: valor - Math.round(valor * taxa / 100), fatura1: primeiraFatura(data, c.venc, c.fech), pct: parceiros.find(p => p.id === c.parceiroId).pct, pagoEm: atras > 40 ? maisDias(data, 20) : null }];
     }));
     const criadoEm = new Date(Date.now() - atras * 864e5 - i * 6e4).toISOString(), por = i % 3 ? 'Bia' : 'Caio';
-    return { id: 'v' + (i + 1), modelo, cliente, fone: '', data, valor: real(venda), forma: i % 4 === 1 ? 'Dinheiro' : 'Pix', lembrete: 1, fornecedorId, custo: real(custo), outros: i % 5 === 2 ? 6000 : 0, obs: i === 4 ? 'Falta receber R$ 120 da capinha e da película.' : '', pendente: i === 4, parcelas, cartoes: cartoesUsados, criadoEm, criadoPor: por, mudadoEm: criadoEm, mudadoPor: por };
+    return { id: 'v' + (i + 1), modelo, cliente, fone: '', data, valor: real(venda), forma: modo, cartaoCliente: modo === 'Cartão cliente' ? { n, liquido: real(venda) - Math.round(real(venda) * taxa / 100) } : null, lembrete: 1, fornecedorId, custo: real(custo), outros: i % 5 === 2 ? 6000 : 0, obs: i === 4 ? 'Falta receber R$ 120 da capinha e da película.' : '', pendente: i === 4, parcelas, cartoes: cartoesUsados, criadoEm, criadoPor: por, mudadoEm: criadoEm, mudadoPor: por };
   });
   const soma2 = {};
   vendas.forEach(v => Object.values(v.cartoes).forEach(u => dividir(u.valor, u.n).forEach((x, j) => { const k = u.cartaoId + '_' + maisMeses(u.fatura1, j); soma2[k] = (soma2[k] || 0) + x; })));
@@ -1439,7 +1470,7 @@ function dadosDemo() {
 /* =====================================================================
    7. ENTRADA COM O CÓDIGO E MONTAGEM DO APP
    ===================================================================== */
-const VERSAO = '1.1';
+const VERSAO = '1.2';
 let FASE = 'abrindo', FALHA = '', NUVEM = null; // fases: abrindo, entrada, app, parado
 
 function aplicarTema() {
